@@ -1,6 +1,6 @@
 [package]
 name = "PowerSession"
-version = "0.1.16"
+version = "0.1.17"
 authors = ["Yuwei B <contact@yba.dev>"]
 edition = "2024"
 
