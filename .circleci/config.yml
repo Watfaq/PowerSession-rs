@@ -9,11 +9,11 @@ version: 2.1
 # To (re)submit a version to WinGet only, trigger a pipeline from the CircleCI UI on
 # `main` with the `winget_version` parameter set, e.g. `0.1.16`.
 #
-# Required project environment variables (Project Settings > Environment Variables):
-#   CRATES_IO_TOKEN  - crates.io API token, used by `cargo publish`
-#   GITHUB_TOKEN     - GitHub token with `contents: write` on this repo, used to create releases
-#   WINGET_TOKEN     - GitHub classic token with `public_repo`, used by Komac to open the
-#                      PR on microsoft/winget-pkgs
+# Secrets come from Watfaq organization contexts (Organization Settings > Contexts):
+#   crates.io  - CRATES_IO_TOKEN: crates.io API token, used by `cargo publish`
+#   GH-watfaq  - GITHUB_TOKEN: GitHub token with `contents: write` on this repo, for releases
+#                WINGET_TOKEN: GitHub classic token with `public_repo`, used by Komac to open
+#                the PR on microsoft/winget-pkgs
 
 orbs:
   win: circleci/windows@5
@@ -109,26 +109,67 @@ jobs:
       - attach_workspace:
           at: target/release
       - run:
+          name: Check release prerequisites
+          # Fail before anything is published if the tag and the crate version disagree
+          # or a token is missing.
+          command: |
+            $tag = $env:CIRCLE_TAG
+            $match = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            $version = $match.Matches[0].Groups[1].Value
+            if ($tag -ne "v$version") {
+              Write-Host "Tag $tag does not match Cargo.toml version $version. Set the version in Cargo.toml to $($tag.TrimStart('v')) and tag that commit."
+              exit 1
+            }
+            $missing = @("GITHUB_TOKEN", "CRATES_IO_TOKEN") | Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
+            if ($missing) {
+              Write-Host "Missing environment variables (check the crates.io and GH-watfaq contexts): $($missing -join ', ')"
+              exit 1
+            }
+            Write-Host "Releasing $tag"
+      - run:
           name: Create GitHub release
+          # Reuses the release if one already exists for the tag (e.g. created in the GitHub UI)
+          # and replaces any existing PowerSession.exe asset, so the job can be re-run.
           command: |
             $ErrorActionPreference = "Stop"
             $repo = "$env:CIRCLE_PROJECT_USERNAME/$env:CIRCLE_PROJECT_REPONAME"
             $tag = $env:CIRCLE_TAG
+            $api = "https://api.github.com/repos/$repo"
             $headers = @{
               Authorization          = "Bearer $env:GITHUB_TOKEN"
               Accept                 = "application/vnd.github+json"
               "X-GitHub-Api-Version" = "2022-11-28"
             }
-            $body = @{ tag_name = $tag; name = $tag } | ConvertTo-Json
-            $release = Invoke-RestMethod -Method Post -Headers $headers `
-              -Uri "https://api.github.com/repos/$repo/releases" `
-              -Body $body -ContentType "application/json"
+            try {
+              $user = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/user"
+              Write-Host "Authenticated to GitHub as $($user.login)"
+            } catch {
+              Write-Host "GITHUB_TOKEN was rejected by GitHub: $($_.Exception.Message)"
+              Write-Host "Check that the CircleCI variable holds a valid, unexpired token."
+              exit 1
+            }
+            try {
+              $release = Invoke-RestMethod -Headers $headers -Uri "$api/releases/tags/$tag"
+              Write-Host "Using existing release $($release.html_url)"
+            } catch {
+              if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
+              $body = @{ tag_name = $tag; name = $tag } | ConvertTo-Json
+              $release = Invoke-RestMethod -Method Post -Headers $headers -Uri "$api/releases" `
+                -Body $body -ContentType "application/json"
+              Write-Host "Created release $($release.html_url)"
+            }
+            foreach ($asset in $release.assets) {
+              if ($asset.name -eq "PowerSession.exe") {
+                Invoke-RestMethod -Method Delete -Headers $headers -Uri "$api/releases/assets/$($asset.id)" | Out-Null
+                Write-Host "Removed existing PowerSession.exe asset"
+              }
+            }
             $uploadUrl = $release.upload_url -replace '\{.*\}$', ''
             Invoke-RestMethod -Method Post -Headers $headers `
               -Uri "${uploadUrl}?name=PowerSession.exe" `
               -InFile target/release/PowerSession.exe `
               -ContentType "application/octet-stream" | Out-Null
-            Write-Host "Released ${tag}: $($release.html_url)"
+            Write-Host "Uploaded PowerSession.exe to $tag"
       - run:
           name: Publish to crates.io
           command: |
@@ -183,6 +224,9 @@ workflows:
             tags:
               only: /^v.*/
       - publish:
+          context:
+            - crates.io
+            - GH-watfaq
           requires:
             - build
           filters:
@@ -191,6 +235,7 @@ workflows:
             branches:
               ignore: /.*/
       - winget:
+          context: GH-watfaq
           requires:
             - publish
           filters:
@@ -203,4 +248,5 @@ workflows:
     when: << pipeline.parameters.winget_version >>
     jobs:
       - winget:
+          context: GH-watfaq
           version: << pipeline.parameters.winget_version >>
