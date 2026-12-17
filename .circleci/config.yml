@@ -26,30 +26,38 @@ parameters:
 
 commands:
   setup-rust:
-    description: Install the stable Rust toolchain if the image does not have it
+    description: Install rustup and the stable MSVC toolchain
     steps:
       - restore_cache:
           keys:
-            - cargo-v1-{{ arch }}-{{ checksum "Cargo.lock" }}
-            - cargo-v1-{{ arch }}-
+            - cargo-v2-{{ arch }}-{{ checksum "Cargo.lock" }}
+            - cargo-v2-{{ arch }}-
       - run:
           name: Install Rust
+          # The image ships a standalone GNU Rust without rustup, which needs MinGW's
+          # dlltool to build the windows crates. Install rustup with the MSVC host instead
+          # and put it first on PATH in every step.
           command: |
             $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
-            if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-              Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
-              .\rustup-init.exe -y --profile minimal --default-toolchain stable
+            $toolchain = "stable-x86_64-pc-windows-msvc"
+            if (-not (Test-Path "$env:USERPROFILE\.cargo\bin\rustup.exe")) {
+              Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile rustup-init.exe -ErrorAction Stop
+              .\rustup-init.exe -y --profile minimal --default-host x86_64-pc-windows-msvc --default-toolchain $toolchain
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               Remove-Item rustup-init.exe
             } else {
-              rustup update stable --no-self-update
+              rustup toolchain install $toolchain --profile minimal --no-self-update
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            cargo --version
-            rustc --version
+            rustup default $toolchain
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            (Get-Command cargo).Source
+            rustc -vV
 
   save-rust-cache:
     steps:
       - save_cache:
-          key: cargo-v1-{{ arch }}-{{ checksum "Cargo.lock" }}
+          key: cargo-v2-{{ arch }}-{{ checksum "Cargo.lock" }}
           paths:
             - ~/.cargo/bin
             - ~/.cargo/registry
