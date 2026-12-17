@@ -230,38 +230,27 @@ fn main() {
                 .map(Into::into);
             let auth_header = api_service.get_auth_header();
 
-            let (ws_url, stream_url) =
-                if let Some(id) = stream_matches.get_one::<String>("id") {
-                    // Reconnect to an existing stream using its ID.
-                    let ws = api_service.get_stream_ws_url(id);
-                    // Derive the viewer URL: wss://host/ws/S/<id> -> https://host/s/<id>
-                    let viewer = ws
-                        .replace("wss://", "https://")
-                        .replace("ws://", "http://")
-                        .replace("/ws/S/", "/s/");
-                    (ws, viewer)
-                } else {
-                    // Create a fresh stream on the server.
-                    // Read the current terminal size to inform the server.
-                    #[cfg(windows)]
-                    let (cols, rows) = {
-                        crate::terminal::WindowsTerminal::console_size()
-                            .unwrap_or((80u16, 24u16))
-                    };
-                    #[cfg(not(windows))]
-                    let (cols, rows) = (80u16, 24u16);
-
-                    match api_service.create_stream(cols, rows) {
-                        Some(info) => (info.ws_producer_url, info.url),
-                        None => {
-                            eprintln!(
-                                "Failed to create stream. \
-                                Is the server reachable and are you authenticated?"
-                            );
-                            std::process::exit(1);
-                        }
-                    }
-                };
+            let info = match stream_matches.get_one::<String>("id") {
+                // Start a new live run on an existing stream.
+                Some(id) => api_service.resume_stream(id),
+                // Create a fresh stream on the server.
+                None => api_service.create_stream(),
+            };
+            let (ws_url, stream_url) = match info {
+                Some(info) => {
+                    println!(
+                        "Stream ID: {} (reconnect with: PowerSession.exe stream --id {})",
+                        info.id, info.id
+                    );
+                    (info.ws_producer_url, info.url)
+                }
+                None => {
+                    eprintln!(
+                        "Failed to create stream.                         Is the server reachable and are you authenticated?"
+                    );
+                    std::process::exit(1);
+                }
+            };
 
             let mut stream = Stream::new(ws_url, stream_url, auth_header, command);
             stream.execute();

@@ -13,7 +13,7 @@ use log::{error, trace};
 #[cfg(windows)]
 use tungstenite::stream::MaybeTlsStream;
 #[cfg(windows)]
-use tungstenite::Message;
+use tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
 
 #[cfg(windows)]
 use windows::Win32::{
@@ -77,11 +77,22 @@ impl Stream {
 
         // Build the WebSocket connection request, including the Authorization header so
         // both freshly-created streams and reconnects to existing streams authenticate.
-        let request = tungstenite::http::Request::builder()
-            .uri(&self.ws_url)
-            .header("Authorization", &self.auth_header)
-            .body(())
-            .expect("failed to build WebSocket request");
+        // Negotiate the asciicast v2 producer protocol; without it the server treats the
+        // connection as raw terminal output.
+        let mut request = self
+            .ws_url
+            .as_str()
+            .into_client_request()
+            .expect("invalid stream WebSocket URL");
+        let headers = request.headers_mut();
+        headers.insert(
+            "Authorization",
+            self.auth_header.parse().expect("invalid auth header"),
+        );
+        headers.insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static("v2.asciicast"),
+        );
 
         let (mut ws, _) =
             tungstenite::connect(request).expect("failed to connect to stream server");
@@ -102,17 +113,17 @@ impl Stream {
         let ws = Arc::new(Mutex::new(ws));
 
         {
-            // Send an asciicast-compatible reset event so the server knows the terminal size.
-            let reset_data = format!("{}x{}", self.terminal.width, self.terminal.height);
-            let reset_event = serde_json::to_string(&[
-                LineItem::F64(0.0),
-                LineItem::String("r".to_string()),
-                LineItem::String(reset_data),
-            ])
-            .unwrap();
+            // asciicast v2 protocol: the first message is the header with the terminal size.
+            let header = serde_json::json!({
+                "version": 2,
+                "width": self.terminal.width,
+                "height": self.terminal.height,
+                "timestamp": now.as_secs(),
+            })
+            .to_string();
             let mut sock = ws.lock().expect("websocket mutex poisoned");
-            sock.send(Message::Text(reset_event.into()))
-                .expect("failed to send reset event");
+            sock.send(Message::Text(header.into()))
+                .expect("failed to send asciicast header");
         }
 
         // Keep a read loop alive to respond to Ping/Pong/Close frames from the server.

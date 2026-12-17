@@ -92,7 +92,49 @@ pub struct Asciinema {
     http_client: reqwest::blocking::Client,
 }
 
+/// Stream object returned by `POST /api/v1/streams` and `PATCH /api/v1/streams/:id`.
+#[derive(Deserialize)]
+struct StreamResponse {
+    id: u64,
+    url: String,
+    ws_producer_url: String,
+}
+
 impl Asciinema {
+    fn api_base(&self) -> &str {
+        self.config.api_server.trim_end_matches('/')
+    }
+
+    fn send_stream_request(req: reqwest::blocking::RequestBuilder) -> Option<StreamInfo> {
+        let res = match req.send() {
+            Ok(r) => r,
+            Err(e) => {
+                println!("Failed to reach stream server: {}", e);
+                return None;
+            }
+        };
+
+        if !res.status().is_success() {
+            println!("Failed to create stream ({}):", res.status());
+            println!("{}", res.text().unwrap_or_default());
+            return None;
+        }
+
+        let body = res.text().unwrap_or_default();
+        match serde_json::from_str::<StreamResponse>(&body) {
+            Ok(resp) => Some(StreamInfo {
+                id: resp.id.to_string(),
+                url: resp.url,
+                ws_producer_url: resp.ws_producer_url,
+            }),
+            Err(e) => {
+                println!("Failed to parse stream response: {}", e);
+                trace!("stream response body: {}", body);
+                None
+            }
+        }
+    }
+
     pub fn new() -> Self {
         let config = Config::get();
 
@@ -194,58 +236,22 @@ impl ApiService for Asciinema {
         }
     }
 
-    fn create_stream(&self, cols: u16, rows: u16) -> Option<StreamInfo> {
-        #[derive(Deserialize)]
-        struct CreateStreamResponse {
-            id: String,
-            url: String,
-            ws_producer_url: String,
-        }
-
-        let stream_url = format!("{}/api/streams", &self.config.api_server);
-        let body = serde_json::json!({ "cols": cols, "rows": rows });
-        let res = match self
+    fn create_stream(&self) -> Option<StreamInfo> {
+        let url = format!("{}/api/v1/streams", self.api_base());
+        let req = self
             .http_client
-            .post(stream_url)
-            .json(&body)
-            .send()
-        {
-            Ok(r) => r,
-            Err(e) => {
-                println!("Failed to reach stream server: {}", e);
-                return None;
-            }
-        };
-
-        if res.status().is_success() {
-            match res.json::<CreateStreamResponse>() {
-                Ok(resp) => Some(StreamInfo {
-                    id: resp.id,
-                    url: resp.url,
-                    ws_producer_url: resp.ws_producer_url,
-                }),
-                Err(e) => {
-                    println!("Failed to parse stream response: {}", e);
-                    None
-                }
-            }
-        } else {
-            println!("Failed to create stream:");
-            println!("{}", res.text().unwrap_or_default());
-            None
-        }
+            .post(url)
+            .json(&serde_json::json!({ "live": true }));
+        Self::send_stream_request(req)
     }
 
-    fn get_stream_ws_url(&self, stream_id: &str) -> String {
-        // Derive the producer WebSocket URL from the server base URL and stream ID.
-        // The path follows the asciinema server convention: /ws/S/<stream_id>
-        let base = self
-            .config
-            .api_server
-            .trim_end_matches('/')
-            .replace("https://", "wss://")
-            .replace("http://", "ws://");
-        format!("{}/ws/S/{}", base, stream_id)
+    fn resume_stream(&self, stream_id: &str) -> Option<StreamInfo> {
+        let url = format!("{}/api/v1/streams/{}", self.api_base(), stream_id);
+        let req = self
+            .http_client
+            .patch(url)
+            .json(&serde_json::json!({ "live": true }));
+        Self::send_stream_request(req)
     }
 
     fn get_auth_header(&self) -> String {
@@ -271,33 +277,25 @@ mod tests {
     }
 
     #[test]
-    fn test_get_stream_ws_url_https_and_http() {
-        let client = reqwest::blocking::Client::new();
-
-        let asc_https = super::Asciinema {
-            config: Config {
-                install_id: "install".to_string(),
-                api_server: "https://demo.asciinema.org/".to_string(),
-                location: String::new(),
-            },
-            http_client: client.clone(),
-        };
+    fn test_parse_stream_response() {
+        // Example response from https://docs.asciinema.org/manual/server/api/
+        let body = r#"{
+            "id": 123,
+            "url": "https://asciinema.org/s/En81VpLKVaA7U2NR",
+            "ws_producer_url": "wss://asciinema.org/ws/S/9pJm0ppDDtuyBHWQ?run_token=example-run-1",
+            "run_token": "example-run-1",
+            "audio_url": null,
+            "live": true,
+            "title": "Stream Title",
+            "description": null,
+            "visibility": "public"
+        }"#;
+        let resp: super::StreamResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(resp.id, 123);
+        assert_eq!(resp.url, "https://asciinema.org/s/En81VpLKVaA7U2NR");
         assert_eq!(
-            asc_https.get_stream_ws_url("abc123"),
-            "wss://demo.asciinema.org/ws/S/abc123"
-        );
-
-        let asc_http = super::Asciinema {
-            config: Config {
-                install_id: "install".to_string(),
-                api_server: "http://asciinema.test".to_string(),
-                location: String::new(),
-            },
-            http_client: client,
-        };
-        assert_eq!(
-            asc_http.get_stream_ws_url("xyz"),
-            "ws://asciinema.test/ws/S/xyz"
+            resp.ws_producer_url,
+            "wss://asciinema.org/ws/S/9pJm0ppDDtuyBHWQ?run_token=example-run-1"
         );
     }
 
