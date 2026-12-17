@@ -9,11 +9,12 @@ pub struct StreamInfo {
 pub trait ApiService {
     fn auth(&self);
     fn upload(&self, filepath: &str) -> Option<String>;
-    /// Create a new live stream on the server. Returns `StreamInfo` with the public viewer
-    /// URL and the WebSocket producer URL to push events to.
-    fn create_stream(&self, cols: u16, rows: u16) -> Option<StreamInfo>;
-    /// Build the WebSocket producer URL for an *existing* stream identified by `stream_id`.
-    fn get_stream_ws_url(&self, stream_id: &str) -> String;
+    /// Create a new live stream on the server (`POST /api/v1/streams`). Returns `StreamInfo`
+    /// with the public viewer URL and the WebSocket producer URL to push events to.
+    fn create_stream(&self) -> Option<StreamInfo>;
+    /// Start a new live run on an *existing* stream (`PATCH /api/v1/streams/:id`).
+    /// `stream_id` may be the numeric ID or the stream's URL token.
+    fn resume_stream(&self, stream_id: &str) -> Option<StreamInfo>;
     /// Return the `Authorization` header value to authenticate WebSocket connections.
     fn get_auth_header(&self) -> String;
 }
