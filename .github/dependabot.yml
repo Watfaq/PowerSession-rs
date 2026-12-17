@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: "daily"
     groups:
+      # Regular version bumps, one PR for everything.
       cargo-deps:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      # Security fixes, also batched into one PR instead of one PR per advisory.
+      cargo-security:
+        applies-to: security-updates
         patterns:
           - "*"
