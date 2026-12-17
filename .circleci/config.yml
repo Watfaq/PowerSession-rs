@@ -153,7 +153,7 @@ jobs:
               Write-Host "Using existing release $($release.html_url)"
             } catch {
               if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
-              $body = @{ tag_name = $tag; name = $tag } | ConvertTo-Json
+              $body = @{ tag_name = $tag; name = $tag; generate_release_notes = $true } | ConvertTo-Json
               $release = Invoke-RestMethod -Method Post -Headers $headers -Uri "$api/releases" `
                 -Body $body -ContentType "application/json"
               Write-Host "Created release $($release.html_url)"
